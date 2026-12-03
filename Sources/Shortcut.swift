@@ -4,12 +4,24 @@ import Carbon.HIToolbox
 @MainActor
 final class Shortcut {
     enum Action {
-        case cycle(Int)
+        case cycle(Int, Modifier?)
         case move(Int, Int)
         case commit
         case cancel
         case search
         case outsideClick
+    }
+
+    enum Modifier: UInt32 {
+        case option = 1
+        case command = 3
+
+        var symbol: String { self == .option ? "⌥" : "⌘" }
+        var cocoaFlag: NSEvent.ModifierFlags { self == .option ? .option : .command }
+        var eventFlag: CGEventFlags { self == .option ? .maskAlternate : .maskCommand }
+        var carbonFlag: Int { self == .option ? optionKey : cmdKey }
+
+        func hotkeyID(reverse: Bool) -> UInt32 { rawValue + (reverse ? 1 : 0) }
     }
 
     private enum TabHold {
@@ -18,22 +30,36 @@ final class Shortcut {
     }
 
     var onAction: ((Action) -> Void)?
+    var prefersCommandTab = true {
+        didSet {
+            attemptedCommandTab = false
+            if !prefersCommandTab { stopCommandTab() }
+        }
+    }
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
     private var hotkeyHandler: EventHandlerRef?
-    private var forwardHotkey: EventHotKeyRef?
-    private var reverseHotkey: EventHotKeyRef?
+    private var hotkeys: [UInt32: EventHotKeyRef] = [:]
+    private var nativeOverride: NativeCommandTabOverride?
+    private var attemptedCommandTab = false
     private var keyTimer: Timer?
     private var tabHold: TabHold?
     private var engaged = false
     private var searching = false
-    private var commitsOnOptionRelease = false
+    private var heldModifier: Modifier?
     private var suppressedKeys: Set<Int> = []
 
-    var isInstalled: Bool { forwardHotkey != nil || tap != nil }
+    var isInstalled: Bool { !hotkeys.isEmpty || tap != nil }
+    var handlesCommandTab: Bool { nativeOverride?.isRunning == true }
 
     func install() {
         if hotkeyHandler == nil { registerHotkeys() }
+        installEventTap()
+        if prefersCommandTab, !attemptedCommandTab, isInstalled { startCommandTab() }
+        if let nativeOverride, !nativeOverride.isRunning { stopCommandTab() }
+    }
+
+    private func installEventTap() {
         guard tap == nil else { return }
         let types: [CGEventType] = [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .rightMouseDown]
         let mask = types.reduce(CGEventMask(0)) { $0 | (1 << $1.rawValue) }
@@ -62,11 +88,11 @@ final class Shortcut {
         closePicker()
         endTabHold()
         suppressedKeys.removeAll()
-        if let forwardHotkey { UnregisterEventHotKey(forwardHotkey) }
-        if let reverseHotkey { UnregisterEventHotKey(reverseHotkey) }
+        stopCommandTab()
+        attemptedCommandTab = false
+        for reference in hotkeys.values { UnregisterEventHotKey(reference) }
+        hotkeys.removeAll()
         if let hotkeyHandler { RemoveEventHandler(hotkeyHandler) }
-        forwardHotkey = nil
-        reverseHotkey = nil
         hotkeyHandler = nil
         if let tap { CFMachPortInvalidate(tap) }
         if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
@@ -88,7 +114,7 @@ final class Shortcut {
     func closePicker() {
         engaged = false
         searching = false
-        commitsOnOptionRelease = false
+        heldModifier = nil
         if tabHold != nil { tabHold = .stopped }
         stopKeyTimerIfIdle()
     }
@@ -104,15 +130,16 @@ final class Shortcut {
             let result = GetEventParameter(event, EventParamName(kEventParamDirectObject),
                                            EventParamType(typeEventHotKeyID), nil,
                                            MemoryLayout<EventHotKeyID>.size, nil, &hotkey)
-            guard result == noErr, hotkey.signature == 0x57524C59,
-                  hotkey.id == 1 || hotkey.id == 2 else { return OSStatus(eventNotHandledErr) }
+            guard result == noErr, hotkey.signature == 0x57524C59, (1...4).contains(hotkey.id)
+            else { return OSStatus(eventNotHandledErr) }
+            let modifier: Modifier = hotkey.id < 3 ? .option : .command
             let owner = Unmanaged<Shortcut>.fromOpaque(context)
-            let step = hotkey.id == 1 ? 1 : -1
+            let step = hotkey.id.isMultiple(of: 2) ? -1 : 1
             let pressed = GetEventKind(event) == UInt32(kEventHotKeyPressed)
             MainActor.assumeIsolated {
                 let shortcut = owner.takeUnretainedValue()
                 if pressed {
-                    shortcut.beginCycle(step)
+                    shortcut.beginCycle(step, modifier: modifier)
                 } else if !Shortcut.isTabPressed {
                     shortcut.endTabHold()
                 }
@@ -120,20 +147,48 @@ final class Shortcut {
             return noErr
         }, eventTypes.count, eventTypes, Unmanaged.passUnretained(self).toOpaque(), &hotkeyHandler)
         guard result == noErr else { return }
-        RegisterEventHotKey(UInt32(kVK_Tab), UInt32(optionKey),
-                            EventHotKeyID(signature: 0x57524C59, id: 1), target, 0, &forwardHotkey)
-        RegisterEventHotKey(UInt32(kVK_Tab), UInt32(optionKey | shiftKey),
-                            EventHotKeyID(signature: 0x57524C59, id: 2), target, 0, &reverseHotkey)
+        registerHotkeys(for: .option)
     }
 
-    private func beginCycle(_ step: Int) {
+    private func registerHotkeys(for modifier: Modifier) {
+        guard hotkeyHandler != nil else { return }
+        for reverse in [false, true] {
+            let id = modifier.hotkeyID(reverse: reverse)
+            let flags = modifier.carbonFlag | (reverse ? shiftKey : 0)
+            var reference: EventHotKeyRef?
+            if RegisterEventHotKey(UInt32(kVK_Tab), UInt32(flags), EventHotKeyID(signature: 0x57524C59, id: id),
+                                   GetApplicationEventTarget(), 0, &reference) == noErr {
+                hotkeys[id] = reference
+            }
+        }
+    }
+
+    private func startCommandTab() {
+        attemptedCommandTab = true
+        guard let override = NativeCommandTabOverride.start() else { return }
+        nativeOverride = override
+        registerHotkeys(for: .command)
+        if [false, true].contains(where: { hotkeys[Modifier.command.hotkeyID(reverse: $0)] == nil }) {
+            stopCommandTab()
+        }
+    }
+
+    private func stopCommandTab() {
+        for reverse in [false, true] {
+            if let reference = hotkeys.removeValue(forKey: Modifier.command.hotkeyID(reverse: reverse)) {
+                UnregisterEventHotKey(reference)
+            }
+        }
+        nativeOverride?.stop()
+        nativeOverride = nil
+    }
+
+    private func beginCycle(_ step: Int, modifier: Modifier) {
         guard tabHold == nil else { return }
         tabHold = .repeating(next: ProcessInfo.processInfo.systemUptime + NSEvent.keyRepeatDelay)
-        if !searching {
-            engaged = true
-            commitsOnOptionRelease = true
-        }
-        emit(.cycle(step))
+        engaged = true
+        heldModifier = modifier
+        emit(.cycle(step, modifier))
         guard keyTimer == nil else { return }
         let timer = Timer(timeInterval: 0.0125, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -152,13 +207,14 @@ final class Shortcut {
 
     private func pollKeys(flags: NSEvent.ModifierFlags, tabPressed: Bool, now: TimeInterval) {
         if !tabPressed { endTabHold() }
-        guard flags.contains(.option) else {
-            releaseOption()
+        guard let heldModifier else { return }
+        guard flags.contains(heldModifier.cocoaFlag) else {
+            releaseModifier()
             return
         }
-        guard flags.intersection([.command, .control]).isEmpty,
+        guard flags.intersection([.command, .option, .control]) == heldModifier.cocoaFlag,
               case .repeating(let next) = tabHold, now >= next else { return }
-        emit(.cycle(flags.contains(.shift) ? -1 : 1))
+        emit(.cycle(flags.contains(.shift) ? -1 : 1, heldModifier))
         tabHold = .repeating(next: max(next + NSEvent.keyRepeatInterval, now + 0.0125))
     }
 
@@ -168,14 +224,19 @@ final class Shortcut {
     }
 
     private func stopKeyTimerIfIdle() {
-        guard tabHold == nil, !commitsOnOptionRelease else { return }
+        guard tabHold == nil, heldModifier == nil else { return }
         keyTimer?.invalidate()
         keyTimer = nil
     }
 
-    private func releaseOption() {
+    private func releaseModifier() {
+        guard heldModifier != nil else { return }
+        heldModifier = nil
         if tabHold != nil { tabHold = .stopped }
-        guard engaged && commitsOnOptionRelease else { return }
+        if searching {
+            stopKeyTimerIfIdle()
+            return
+        }
         closePicker()
         emit(.commit)
     }
@@ -190,7 +251,7 @@ final class Shortcut {
         case .leftMouseDown, .rightMouseDown:
             if engaged { emit(.outsideClick) }
         case .flagsChanged:
-            if !flags.contains(.maskAlternate) { releaseOption() }
+            if let heldModifier, !flags.contains(heldModifier.eventFlag) { releaseModifier() }
         case .keyUp:
             if key == kVK_Tab { endTabHold() }
             return suppressedKeys.remove(key) != nil
@@ -199,25 +260,24 @@ final class Shortcut {
                 suppressedKeys.insert(key)
                 return true
             }
-            let isOptionTab = key == kVK_Tab && flags.contains(.maskAlternate) &&
-                flags.intersection([.maskCommand, .maskControl]).isEmpty
-            if isOptionTab {
+            if key == kVK_Tab, let modifier = switchModifier(flags) {
                 let reversed = flags.contains(.maskShift)
-                if (reversed ? reverseHotkey : forwardHotkey) != nil { return false }
+                if hotkeys[modifier.hotkeyID(reverse: reversed)] != nil { return false }
                 suppressedKeys.insert(key)
-                if !isRepeat { beginCycle(reversed ? -1 : 1) }
+                if !isRepeat { beginCycle(reversed ? -1 : 1, modifier: modifier) }
                 return true
             }
             guard engaged else {
                 return suppressedKeys.contains(key)
             }
             if searching { return false }
+            let shortcutFlags = flags.intersection([.maskCommand, .maskAlternate, .maskControl])
+            guard shortcutFlags.isEmpty || shortcutFlags == heldModifier?.eventFlag else { return false }
             switch key {
             case kVK_ANSI_Slash:
-                guard flags.intersection([.maskCommand, .maskControl]).isEmpty else { return false }
                 return suppress(key, action: .search)
             case kVK_Tab:
-                return suppress(key, action: .cycle(flags.contains(.maskShift) ? -1 : 1))
+                return suppress(key, action: .cycle(flags.contains(.maskShift) ? -1 : 1, nil))
             case kVK_LeftArrow:
                 return suppress(key, action: .move(-1, 0))
             case kVK_RightArrow:
@@ -239,6 +299,14 @@ final class Shortcut {
             break
         }
         return false
+    }
+
+    private func switchModifier(_ flags: CGEventFlags) -> Modifier? {
+        switch flags.intersection([.maskCommand, .maskAlternate, .maskControl]) {
+        case .maskAlternate: .option
+        case .maskCommand: handlesCommandTab ? .command : nil
+        default: nil
+        }
     }
 
     private func suppress(_ key: Int, action: Action) -> Bool {

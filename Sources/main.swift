@@ -28,11 +28,13 @@ final class Switcher: NSObject, NSApplicationDelegate {
     private var chromeJob: Task<Void, Never>?
     private var chromePID: pid_t?
     private let chromeEnabledKey = "searchChromeTabs"
+    private let commandTabKey = "useCommandTab"
 
     private struct PermissionStatus: Equatable {
         let accessibility: Bool
         let capture: Bool
         let shortcut: Bool
+        let commandTab: Bool
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -42,6 +44,7 @@ final class Switcher: NSObject, NSApplicationDelegate {
         )
         statusItem.button?.toolTip = name
 
+        shortcut.prefersCommandTab = UserDefaults.standard.object(forKey: commandTabKey) as? Bool ?? true
         shortcut.onAction = { [weak self] action in self?.handle(action) }
         refreshPermissions()
         let polling = Timer(timeInterval: 0.4, repeats: true) { [weak self] _ in
@@ -76,7 +79,7 @@ final class Switcher: NSObject, NSApplicationDelegate {
             dismiss()
         }
         let status = PermissionStatus(accessibility: trusted, capture: CGPreflightScreenCaptureAccess(),
-                                      shortcut: shortcut.isInstalled)
+                                      shortcut: shortcut.isInstalled, commandTab: shortcut.handlesCommandTab)
         guard status != lastPermissionStatus else { return }
         if !status.capture {
             previews.clear()
@@ -93,6 +96,10 @@ final class Switcher: NSObject, NSApplicationDelegate {
         addItem("Show Window Switcher", action: #selector(showFromMenu), enabled: status.accessibility, to: menu)
         addItem("Search Windows and Chrome Tabs…", action: #selector(openSearch), enabled: status.accessibility, to: menu)
         menu.addItem(.separator())
+        let commandTab = addItem("Use Command–Tab", action: #selector(toggleCommandTab),
+                                 enabled: status.accessibility, to: menu)
+        commandTab.state = status.commandTab ? .on : .off
+        menu.addItem(.separator())
         if !status.accessibility {
             addItem("Grant Accessibility…", action: #selector(requestAccessibility), to: menu)
         } else if !status.shortcut {
@@ -106,11 +113,22 @@ final class Switcher: NSObject, NSApplicationDelegate {
         statusItem.menu = menu
     }
 
-    private func addItem(_ title: String, action: Selector, enabled: Bool = true, to menu: NSMenu) {
+    @discardableResult
+    private func addItem(_ title: String, action: Selector, enabled: Bool = true, to menu: NSMenu) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
         item.target = self
         item.isEnabled = enabled
         menu.addItem(item)
+        return item
+    }
+
+    @objc private func toggleCommandTab() {
+        dismiss()
+        let enabled = !shortcut.handlesCommandTab
+        shortcut.prefersCommandTab = enabled
+        UserDefaults.standard.set(enabled, forKey: commandTabKey)
+        refreshPermissions()
+        if enabled && !shortcut.handlesCommandTab { NSSound.beep() }
     }
 
     @objc private func requestAccessibility() {
@@ -147,13 +165,13 @@ final class Switcher: NSObject, NSApplicationDelegate {
     @objc private func showFromMenu() {
         guard session == nil else { return }
         shortcut.openFromMenu()
-        start(step: 0, fromMenu: true)
+        start(step: 0, modifier: nil)
     }
 
     private func handle(_ action: Shortcut.Action) {
         if let search {
             switch action {
-            case .cycle(let step): search.move(step)
+            case .cycle(let step, _): search.move(step)
             case .move(_, let vertical): search.move(vertical)
             case .cancel: dismiss()
             case .outsideClick: dismissOnOutsideClick()
@@ -162,12 +180,13 @@ final class Switcher: NSObject, NSApplicationDelegate {
             return
         }
         switch action {
-        case .cycle(let step):
+        case .cycle(let step, let modifier):
             if session == nil {
-                start(step: step, fromMenu: false)
+                start(step: step, modifier: modifier)
             } else if load != nil {
                 queuedSteps.append((step, 0))
             } else {
+                if let modifier { model.releaseModifier = modifier }
                 move(step, 0)
             }
         case .move(let horizontal, let vertical):
@@ -195,13 +214,14 @@ final class Switcher: NSObject, NSApplicationDelegate {
         if panel.isVisible && !panel.frame.contains(NSEvent.mouseLocation) { dismiss() }
     }
 
-    private func start(step: Int, fromMenu: Bool) {
+    private func start(step: Int, modifier: Shortcut.Modifier?) {
         guard AXIsProcessTrusted() else {
             shortcut.closePicker()
             return
         }
         let token = UUID()
         session = token
+        model.releaseModifier = modifier
         launchScreen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
         queuedSteps.removeAll()
         pendingCommit = false
@@ -232,7 +252,6 @@ final class Switcher: NSObject, NSApplicationDelegate {
                 search.setWindows(result.windows)
                 return
             }
-            model.usesOptionRelease = !fromMenu
             model.layout = PickerLayout(count: result.windows.count,
                 available: launchScreen?.visibleFrame.size ?? CGSize(width: 1200, height: 800))
             if result.windows.isEmpty {
@@ -258,7 +277,7 @@ final class Switcher: NSObject, NSApplicationDelegate {
             }
             model.images.removeAll()
             loadPage()
-            if fromMenu {
+            if modifier == nil {
                 showPanel()
             } else {
                 reveal = Task {
@@ -300,7 +319,7 @@ final class Switcher: NSObject, NSApplicationDelegate {
 
     @objc private func openSearch() {
         guard search == nil, AXIsProcessTrusted() else { return }
-        if session == nil { start(step: 0, fromMenu: true) }
+        if session == nil { start(step: 0, modifier: nil) }
         guard let token = session else { return }
         pendingCommit = false
         reveal?.cancel()
@@ -496,6 +515,10 @@ final class Switcher: NSObject, NSApplicationDelegate {
         model.icons.removeAll()
         shortcut.closePicker()
     }
+}
+
+if CommandLine.arguments.dropFirst().first == NativeCommandTabOverride.guardArgument {
+    exit(NativeCommandTabOverride.guardShortcuts())
 }
 
 let app = NSApplication.shared

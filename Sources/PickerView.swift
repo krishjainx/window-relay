@@ -31,7 +31,7 @@ final class PickerModel {
     var images: [WindowID: CGImage] = [:]
     var icons: [pid_t: NSImage] = [:]
     var canCapture = false
-    var usesOptionRelease = true
+    var releaseModifier: Shortcut.Modifier?
 
     var page: Int { selection / layout.capacity }
     var pageCount: Int { (windows.count + layout.capacity - 1) / layout.capacity }
@@ -109,8 +109,8 @@ struct PickerView: View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 13) {
                 if model.canCapture {
-                    if model.usesOptionRelease {
-                        hint("⌥", "Release to switch")
+                    if let modifier = model.releaseModifier {
+                        hint(modifier.symbol, "Release to switch")
                     } else {
                         hint("↵", "Switch")
                     }

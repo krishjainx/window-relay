@@ -1,6 +1,6 @@
 # Window Relay
 
-Option–Tab for macOS. Each window gets its own tile, so two windows from the same app appear separately. Windows are ordered by recent use.
+Option–Tab and Command–Tab for switching windows on macOS. Each window gets its own tile, so two windows from the same app appear separately. Windows are ordered by recent use.
 
 ## Build and run
 
@@ -15,15 +15,17 @@ Click the overlapping rectangles in the menu bar. Choose **Grant Accessibility�
 
 ## Shortcuts
 
-- Tap **Option–Tab** to switch to the previous window.
-- Hold **Option** and tap **Tab** to open and cycle through the previews. Keep **Tab** held to cycle at your keyboard’s key-repeat speed. Release **Tab** to pause. Add **Shift** to go backward, or use the arrow keys.
-- Release **Option**, press **Return**, or click a tile to switch. Press **Esc** to cancel.
+- Tap **Option–Tab** or **Command–Tab** to switch to the previous window.
+- Hold **Option** or **Command** and tap **Tab** to open and cycle through the previews. Keep **Tab** held to cycle at your keyboard’s key-repeat speed. Release **Tab** to pause. Add **Shift** to go backward, or use the arrow keys.
+- Release the modifier you started with, press **Return**, or click a tile to switch. Press **Esc** to cancel.
+
+To return Command–Tab to the macOS app switcher, turn off **Use Command–Tab** in the Window Relay menu bar menu.
 
 Selecting a minimized window restores it. When macOS can’t capture a window, the tile uses its last available thumbnail or the app icon. Thumbnails stay in memory until the app quits. Windows on other Spaces appear when their apps expose them through Accessibility.
 
 ## Search
 
-Press **/** while the picker is open, click **Search** in the picker, or choose **Search Windows and Chrome Tabs…** from the menu bar. Search stays open when you release **Option**. Type a window title, app name, Chrome tab title, or URL. Press **↑** or **↓** to choose a result and **Return** to switch.
+Press **/** while the picker is open, click **Search** in the picker, or choose **Search Windows and Chrome Tabs…** from the menu bar. Search stays open after you release **Option** or **Command**. Type a window title, app name, Chrome tab title, or URL. Press **↑** or **↓** to choose a result and **Return** to switch.
 
 Search shows the total number of open windows and Chrome tabs. Click the Chrome tab total to clear the query and jump to the tab list. Each tab result shows how many tabs are in its Chrome window, even when the search matches only one of them.
 
