@@ -1,0 +1,22 @@
+# Window Relay
+
+Option–Tab for macOS. Each window gets its own tile, so two windows from the same app appear separately. Windows are ordered by recent use.
+
+## Build and run
+
+Requires macOS 14 or later and Xcode Command Line Tools.
+
+```sh
+./build.sh
+open "build/Window Relay.app"
+```
+
+Click the overlapping rectangles in the menu bar. Choose **Grant Accessibility…** to let Window Relay switch windows, then **Enable Window Previews…** to allow screen recording for thumbnails. If the menu offers **Open Input Monitoring Settings…**, enable Window Relay there too. Reopen the app if macOS asks.
+
+## Shortcuts
+
+- Tap **Option–Tab** to switch to the previous window.
+- Hold **Option** and tap **Tab** to open and cycle through the previews. Add **Shift** to go backward, or use the arrow keys.
+- Release **Option**, press **Return**, or click a tile to switch. Press **Esc** to cancel.
+
+Selecting a minimized window restores it. When macOS can’t capture a window, the tile uses its last available thumbnail or the app icon. Thumbnails stay in memory until the app quits. Windows on other Spaces appear when their apps expose them through Accessibility.
