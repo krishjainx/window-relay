@@ -8,6 +8,7 @@ final class Shortcut {
         case move(Int, Int)
         case commit
         case cancel
+        case search
         case outsideClick
     }
 
@@ -19,6 +20,7 @@ final class Shortcut {
     private var reverseHotkey: EventHotKeyRef?
     private var releaseTimer: Timer?
     private var engaged = false
+    private var searching = false
     private var commitsOnOptionRelease = false
     private var suppressedKeys: Set<Int> = []
 
@@ -69,8 +71,15 @@ final class Shortcut {
         engaged = true
     }
 
+    func openSearch() {
+        closePicker()
+        engaged = true
+        searching = true
+    }
+
     func closePicker() {
         engaged = false
+        searching = false
         commitsOnOptionRelease = false
         releaseTimer?.invalidate()
         releaseTimer = nil
@@ -101,6 +110,10 @@ final class Shortcut {
     }
 
     private func beginCycle(_ step: Int) {
+        if searching {
+            emit(.cycle(step))
+            return
+        }
         engaged = true
         commitsOnOptionRelease = true
         emit(.cycle(step))
@@ -146,7 +159,11 @@ final class Shortcut {
             guard engaged else {
                 return suppressedKeys.contains(key)
             }
+            if searching { return false }
             switch key {
+            case kVK_ANSI_Slash:
+                guard flags.intersection([.maskCommand, .maskControl]).isEmpty else { return false }
+                return suppress(key, action: .search)
             case kVK_Tab:
                 return suppress(key, action: .cycle(flags.contains(.maskShift) ? -1 : 1))
             case kVK_LeftArrow:

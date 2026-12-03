@@ -20,3 +20,9 @@ Click the overlapping rectangles in the menu bar. Choose **Grant Accessibility�
 - Release **Option**, press **Return**, or click a tile to switch. Press **Esc** to cancel.
 
 Selecting a minimized window restores it. When macOS can’t capture a window, the tile uses its last available thumbnail or the app icon. Thumbnails stay in memory until the app quits. Windows on other Spaces appear when their apps expose them through Accessibility.
+
+## Search
+
+Press **/** while the picker is open, click **Search** in the picker, or choose **Search Windows and Chrome Tabs…** from the menu bar. Search stays open when you release **Option**. Type a window title, app name, Chrome tab title, or URL. Press **↑** or **↓** to choose a result and **Return** to switch.
+
+The first time you want tabs in the results, open Chrome and click **Enable Chrome Tabs** in search. Allow Window Relay to control Google Chrome when macOS asks. Selecting a tab brings its Chrome window forward and activates that tab. Tab titles and URLs are read when you open search and kept in memory for that search session.

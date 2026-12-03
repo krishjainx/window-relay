@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Carbon.HIToolbox
 import SwiftUI
 
 @MainActor
@@ -22,6 +23,11 @@ final class Switcher: NSObject, NSApplicationDelegate {
     private var pendingCommit = false
     private var launchScreen: NSScreen?
     private var lastPermissionStatus: PermissionStatus?
+    private var search: SearchModel?
+    private var searchKeys: Any?
+    private var chromeJob: Task<Void, Never>?
+    private var chromePID: pid_t?
+    private let chromeEnabledKey = "searchChromeTabs"
 
     private struct PermissionStatus: Equatable {
         let accessibility: Bool
@@ -85,6 +91,7 @@ final class Switcher: NSObject, NSApplicationDelegate {
         let menu = NSMenu()
         menu.autoenablesItems = false
         addItem("Show Window Switcher", action: #selector(showFromMenu), enabled: status.accessibility, to: menu)
+        addItem("Search Windows and Chrome Tabs…", action: #selector(openSearch), enabled: status.accessibility, to: menu)
         menu.addItem(.separator())
         if !status.accessibility {
             addItem("Grant Accessibility…", action: #selector(requestAccessibility), to: menu)
@@ -144,6 +151,16 @@ final class Switcher: NSObject, NSApplicationDelegate {
     }
 
     private func handle(_ action: Shortcut.Action) {
+        if let search {
+            switch action {
+            case .cycle(let step): search.move(step)
+            case .move(_, let vertical): search.move(vertical)
+            case .cancel: dismiss()
+            case .outsideClick: dismissOnOutsideClick()
+            case .commit, .search: break
+            }
+            return
+        }
         switch action {
         case .cycle(let step):
             if session == nil {
@@ -167,9 +184,15 @@ final class Switcher: NSObject, NSApplicationDelegate {
             }
         case .cancel:
             dismiss()
+        case .search:
+            openSearch()
         case .outsideClick:
-            if panel.isVisible && !panel.frame.contains(NSEvent.mouseLocation) { dismiss() }
+            dismissOnOutsideClick()
         }
+    }
+
+    private func dismissOnOutsideClick() {
+        if panel.isVisible && !panel.frame.contains(NSEvent.mouseLocation) { dismiss() }
     }
 
     private func start(step: Int, fromMenu: Bool) {
@@ -202,6 +225,13 @@ final class Switcher: NSObject, NSApplicationDelegate {
             guard session == token else { return }
             load = nil
             model.windows = result.windows
+            model.icons = Dictionary(uniqueKeysWithValues: applications.compactMap { application in
+                application.icon.map { (application.processIdentifier, $0) }
+            })
+            if let search {
+                search.setWindows(result.windows)
+                return
+            }
             model.usesOptionRelease = !fromMenu
             model.layout = PickerLayout(count: result.windows.count,
                 available: launchScreen?.visibleFrame.size ?? CGSize(width: 1200, height: 800))
@@ -226,9 +256,6 @@ final class Switcher: NSObject, NSApplicationDelegate {
                 select(model.selection)
                 return
             }
-            model.icons = Dictionary(uniqueKeysWithValues: applications.compactMap { application in
-                application.icon.map { (application.processIdentifier, $0) }
-            })
             model.images.removeAll()
             loadPage()
             if fromMenu {
@@ -252,15 +279,146 @@ final class Switcher: NSObject, NSApplicationDelegate {
         }, changePage: { [weak self] step in
             guard let self, session == token else { return }
             changePage(step)
-        })
+        }, openSearch: { [weak self] in self?.openSearch() })
         let host = PickerHostingView(rootView: view)
-        let size = host.fittingSize
+        present(host, size: host.fittingSize, key: false)
+    }
+
+    private func present(_ host: NSView, size: CGSize, key: Bool) {
         guard size.width > 0, size.height > 0 else { return }
         let screenFrame = launchScreen?.visibleFrame ?? CGRect(origin: .zero, size: size)
         panel.contentView = host
         panel.setFrame(CGRect(x: screenFrame.midX - size.width / 2, y: screenFrame.midY - size.height / 2,
                               width: size.width, height: size.height).integral, display: false)
-        panel.orderFrontRegardless()
+        panel.becomesKeyOnlyIfNeeded = !key
+        if key {
+            panel.makeKeyAndOrderFront(nil)
+        } else {
+            panel.orderFrontRegardless()
+        }
+    }
+
+    @objc private func openSearch() {
+        guard search == nil, AXIsProcessTrusted() else { return }
+        if session == nil { start(step: 0, fromMenu: true) }
+        guard let token = session else { return }
+        pendingCommit = false
+        reveal?.cancel()
+        reveal = nil
+        previews.cancel()
+        shortcut.openSearch()
+
+        let state = SearchModel()
+        state.setWindows(model.windows)
+        search = state
+        let chrome = runningChrome()
+        state.chromeStatus = chrome == nil ? .notRunning : .disabled
+        let screenSize = launchScreen?.visibleFrame.size ?? CGSize(width: 1200, height: 800)
+        let size = CGSize(width: min(610, screenSize.width - 36), height: min(390, screenSize.height - 36))
+        let view = SearchView(model: state, picker: model, chromeIcon: chrome?.icon, size: size, select: { [weak self] id in
+            guard let self, session == token else { return }
+            selectSearchResult(id)
+        }, chromeAction: { [weak self] in
+            guard let self, session == token else { return }
+            if state.chromeStatus == .permission {
+                dismiss()
+                openPrivacyPane("Privacy_Automation")
+            } else {
+                UserDefaults.standard.set(true, forKey: chromeEnabledKey)
+                loadChromeTabs()
+            }
+        }, close: { [weak self] in
+            guard let self, session == token else { return }
+            dismiss()
+        })
+        let host = PickerHostingView(rootView: view)
+        present(host, size: size, key: true)
+        searchKeys = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            let handled = MainActor.assumeIsolated { self?.handleSearchKey(event) == true }
+            return handled ? nil : event
+        }
+        if chrome != nil, UserDefaults.standard.bool(forKey: chromeEnabledKey) { loadChromeTabs() }
+    }
+
+    private func handleSearchKey(_ event: NSEvent) -> Bool {
+        guard let search, event.window === panel,
+              !event.modifierFlags.contains(.command),
+              !event.modifierFlags.contains(.control),
+              (panel.firstResponder as? NSTextView)?.hasMarkedText() != true else { return false }
+        switch Int(event.keyCode) {
+        case kVK_UpArrow: search.move(-1)
+        case kVK_DownArrow: search.move(1)
+        case kVK_Return, kVK_ANSI_KeypadEnter:
+            if let id = search.selection { selectSearchResult(id) }
+        case kVK_Escape: dismiss()
+        default: return false
+        }
+        return true
+    }
+
+    private func runningChrome() -> NSRunningApplication? {
+        NSRunningApplication.runningApplications(withBundleIdentifier: ChromeTabs.bundleID)
+            .first { !$0.isTerminated }
+    }
+
+    private func loadChromeTabs() {
+        guard let search, chromeJob == nil else { return }
+        guard let pid = runningChrome()?.processIdentifier else {
+            search.chromeStatus = .notRunning
+            return
+        }
+        search.chromeStatus = .loading
+        chromeJob = Task {
+            defer { if self.search === search { chromeJob = nil } }
+            do {
+                let tabs = try await ChromeTabs.list()
+                guard self.search === search else { return }
+                chromePID = pid
+                search.setTabs(tabs)
+                search.chromeStatus = .ready
+            } catch {
+                guard self.search === search else { return }
+                switch error {
+                case ChromeError.notAuthorized: search.chromeStatus = .permission
+                case ChromeError.notRunning: search.chromeStatus = .notRunning
+                default: search.chromeStatus = .unavailable
+                }
+            }
+        }
+    }
+
+    private func selectSearchResult(_ id: SearchResult.ID) {
+        guard let search, !search.isOpeningTab,
+              let result = search.results.first(where: { $0.id == id }) else { return }
+        switch result {
+        case .window(let window):
+            if let index = model.windows.firstIndex(where: { $0.id == window.id }) { select(index) }
+        case .tab(let tab):
+            guard chromeJob == nil else { return }
+            guard let chromePID, runningChrome()?.processIdentifier == chromePID else {
+                search.setTabs([])
+                search.message = "Chrome restarted. Reopen search to load its tabs."
+                return
+            }
+            search.message = nil
+            search.isOpeningTab = true
+            chromeJob = Task {
+                defer { if self.search === search { chromeJob = nil } }
+                do {
+                    try await ChromeTabs.activate(tab)
+                    guard self.search === search else { return }
+                    dismiss()
+                } catch {
+                    guard self.search === search else { return }
+                    search.isOpeningTab = false
+                    switch error {
+                    case ChromeError.tabClosed: search.message = "That tab is no longer open."
+                    case ChromeError.notAuthorized: search.chromeStatus = .permission
+                    default: search.message = "Couldn’t switch to that Chrome tab."
+                    }
+                }
+            }
+        }
     }
 
     private func nextSelection(_ horizontal: Int, _ vertical: Int) -> Int {
@@ -323,6 +481,12 @@ final class Switcher: NSObject, NSApplicationDelegate {
         load = nil
         reveal?.cancel()
         reveal = nil
+        chromeJob?.cancel()
+        chromeJob = nil
+        chromePID = nil
+        search = nil
+        if let searchKeys { NSEvent.removeMonitor(searchKeys) }
+        searchKeys = nil
         previews.cancel()
         panel.orderOut(nil)
         panel.contentView = nil

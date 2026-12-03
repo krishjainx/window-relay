@@ -45,9 +45,7 @@ struct PickerView: View {
     let model: PickerModel
     let select: (WindowID) -> Void
     let changePage: (Int) -> Void
-
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorSchemeContrast) private var contrast
+    let openSearch: () -> Void
 
     var body: some View {
         // SwiftUI can update a tile after the picker has changed pages or been dismissed.
@@ -67,6 +65,15 @@ struct PickerView: View {
                         .foregroundStyle(Color.white.opacity(0.72))
                         .accessibilityLabel("Window \(model.selection + 1) of \(model.windows.count)")
                 }
+                Button(action: openSearch) {
+                    Label("Search", systemImage: "magnifyingglass")
+                        .font(.system(size: 12, weight: .medium))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 6))
+                }
+                .buttonStyle(.plain)
+                .help("Search windows and Chrome tabs (/)")
             }
 
             if model.windows.isEmpty {
@@ -94,21 +101,7 @@ struct PickerView: View {
         }
         .padding(model.layout.padding)
         .frame(width: model.layout.width)
-        .background {
-            RoundedRectangle(cornerRadius: 22)
-                .fill(reduceTransparency || contrast == .increased ? Color(red: 0.07, green: 0.09, blue: 0.13) :
-                    Color(red: 0.07, green: 0.09, blue: 0.13).opacity(0.87))
-                .background {
-                    if !reduceTransparency && contrast != .increased {
-                        RoundedRectangle(cornerRadius: 22).fill(.ultraThinMaterial)
-                    }
-                }
-        }
-        .overlay {
-            RoundedRectangle(cornerRadius: 22).strokeBorder(.white.opacity(0.19), lineWidth: 1)
-        }
-        .preferredColorScheme(.dark)
-        .environment(\.colorScheme, .dark)
+        .modifier(PickerSurface())
         .fixedSize(horizontal: true, vertical: true)
     }
 
@@ -283,6 +276,26 @@ final class PickerPanel: NSPanel {
     }
 }
 
-final class PickerHostingView: NSHostingView<PickerView> {
+struct PickerSurface: ViewModifier {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        let solid = reduceTransparency || contrast == .increased
+        let shape = RoundedRectangle(cornerRadius: 22)
+        return content
+            .background {
+                shape.fill(Color(red: 0.07, green: 0.09, blue: 0.13).opacity(solid ? 1 : 0.87))
+                    .background {
+                        if !solid { shape.fill(.ultraThinMaterial) }
+                    }
+            }
+            .overlay { shape.strokeBorder(.white.opacity(0.19), lineWidth: 1).allowsHitTesting(false) }
+            .preferredColorScheme(.dark)
+            .environment(\.colorScheme, .dark)
+    }
+}
+
+final class PickerHostingView<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
