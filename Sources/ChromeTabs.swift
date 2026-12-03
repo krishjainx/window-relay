@@ -57,7 +57,8 @@ enum ChromeTabs {
     private static let queue = DispatchQueue(label: "local.windowrelay.chrome", qos: .userInitiated)
 
     private static func run(_ arguments: String...) async throws -> Data {
-        try await withCheckedThrowingContinuation { continuation in
+        try Task.checkCancellation()
+        return try await withCheckedThrowingContinuation { continuation in
             queue.async {
                 do {
                     let process = Process()
@@ -81,6 +82,69 @@ enum ChromeTabs {
     // Chrome exposes window and tab IDs through its scripting dictionary. The script
     // reads metadata and selects existing tabs; it never executes code in a web page.
     private static let script = #"""
+    function disappeared(error) {
+        return error.errorNumber === -1728 || error.errorNumber === -1719;
+    }
+
+    function canRetryRead(error) {
+        // Some Chrome versions reject aggregate property requests.
+        return disappeared(error) || error.errorNumber === -1708 || error.errorNumber === -1700 ||
+            error instanceof TypeError;
+    }
+
+    function readTabs(window) {
+        const collection = window.tabs;
+        try {
+            const records = collection.properties();
+            if (Array.isArray(records) && records.every(record =>
+                record && record.id != null && "title" in record && ("url" in record || "URL" in record))) {
+                return records.map(record => ({
+                    id: String(record.id), title: String(record.title || ""), url: String(record.url || record.URL || "")
+                }));
+            }
+        } catch (error) {
+            if (!canRetryRead(error)) throw error;
+        }
+
+        try {
+            const ids = collection.id();
+            const titles = collection.title();
+            const urls = collection.url();
+            const currentIDs = collection.id();
+            // A tab can move or close between bulk property reads.
+            if ([ids, titles, urls, currentIDs].every(Array.isArray) &&
+                ids.length === titles.length && ids.length === urls.length &&
+                ids.length === currentIDs.length && ids.every((id, index) => id === currentIDs[index])) {
+                return ids.map((id, index) => ({
+                    id: String(id), title: String(titles[index] || ""), url: String(urls[index] || "")
+                }));
+            }
+        } catch (error) {
+            if (!canRetryRead(error)) throw error;
+        }
+
+        const results = [];
+        for (const tab of collection()) {
+            try {
+                results.push({ id: String(tab.id()), title: String(tab.title() || ""), url: String(tab.url() || "") });
+            } catch (error) {
+                if (!disappeared(error)) throw error;
+            }
+        }
+        return results;
+    }
+
+    function readTabIDs(window) {
+        const collection = window.tabs;
+        try {
+            const ids = collection.id();
+            if (Array.isArray(ids)) return ids.map(String);
+        } catch (error) {
+            if (!canRetryRead(error)) throw error;
+        }
+        return collection().map(tab => String(tab.id()));
+    }
+
     function run(args) {
         const chrome = Application("com.google.Chrome");
         try {
@@ -92,18 +156,11 @@ enum ChromeTabs {
                     try {
                         const windowID = String(window.id());
                         const windowTitle = String(window.name() || "");
-                        for (const tab of window.tabs()) {
-                            try {
-                                results.push({
-                                    id: String(tab.id()), windowID, windowTitle,
-                                    title: String(tab.title() || ""), url: String(tab.url() || "")
-                                });
-                            } catch (error) {
-                                if (error.errorNumber !== -1728 && error.errorNumber !== -1719) throw error;
-                            }
+                        for (const tab of readTabs(window)) {
+                            results.push({id: tab.id, windowID, windowTitle, title: tab.title, url: tab.url});
                         }
                     } catch (error) {
-                        if (error.errorNumber !== -1728 && error.errorNumber !== -1719) throw error;
+                        if (!disappeared(error)) throw error;
                     }
                 }
                 return JSON.stringify({status: "ok", tabs: results});
@@ -114,8 +171,7 @@ enum ChromeTabs {
             if (original > 0) ordered.unshift(ordered.splice(original, 1)[0]);
             for (const entry of ordered) {
                 const window = entry.window;
-                const tabs = window.tabs();
-                const index = tabs.findIndex(tab => String(tab.id()) === args[1]);
+                const index = readTabIDs(window).indexOf(args[1]);
                 if (index === -1) continue;
                 if (window.minimized()) window.minimized = false;
                 window.activeTabIndex = index + 1;
@@ -129,7 +185,7 @@ enum ChromeTabs {
                 return JSON.stringify({status: "denied"});
             }
             if (error.errorNumber === -600) return JSON.stringify({status: "notRunning"});
-            if (error.errorNumber === -1728 || error.errorNumber === -1719) return JSON.stringify({status: "closed"});
+            if (disappeared(error)) return JSON.stringify({status: "closed"});
             return JSON.stringify({status: "unavailable"});
         }
     }
