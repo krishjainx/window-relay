@@ -56,8 +56,19 @@ final class SearchModel {
     var isOpeningTab = false
     private(set) var results: [SearchResult] = []
     private(set) var selection: SearchResult.ID?
-    private var windows: [WindowEntry] = []
+    private var windows: [WindowEntry]?
     private var tabs: [ChromeTab] = []
+    private(set) var tabsByWindow: [String: Int] = [:]
+
+    var windowCount: Int? { windows?.count }
+
+    var chromeTabCount: Int? {
+        switch chromeStatus {
+        case .ready: tabs.count
+        case .notRunning: 0
+        default: nil
+        }
+    }
 
     func setWindows(_ windows: [WindowEntry]) {
         self.windows = windows
@@ -67,6 +78,7 @@ final class SearchModel {
     func setTabs(_ tabs: [ChromeTab]) {
         var seen: Set<String> = []
         self.tabs = tabs.filter { seen.insert($0.id).inserted }
+        tabsByWindow = self.tabs.reduce(into: [:]) { $0[$1.windowID, default: 0] += 1 }
         updateResults(keepSelection: true)
     }
 
@@ -81,7 +93,7 @@ final class SearchModel {
     }
 
     private func updateResults(keepSelection: Bool) {
-        let all = windows.map(SearchResult.window) + tabs.map(SearchResult.tab)
+        let all = (windows ?? []).map(SearchResult.window) + tabs.map(SearchResult.tab)
         results = Self.ranked(all, query: query)
         if !keepSelection || !results.contains(where: { $0.id == selection }) {
             selection = results.first?.id
@@ -151,6 +163,7 @@ struct SearchView: View {
             }
             .padding(10)
             .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
+            totals
 
             if model.results.isEmpty {
                 Text(model.query.isEmpty ? "No open windows or loaded tabs" : "No matches")
@@ -166,6 +179,24 @@ struct SearchView: View {
         .frame(width: size.width, height: size.height)
         .modifier(PickerSurface())
         .onAppear { fieldFocused = true }
+    }
+
+    private var totals: some View {
+        HStack(spacing: 8) {
+            if let count = model.windowCount {
+                Text(count == 1 ? "1 open window" : "\(count) open windows")
+            }
+            if let count = model.chromeTabCount {
+                if model.windowCount != nil { Text("·").accessibilityHidden(true) }
+                Text(count == 1 ? "1 Chrome tab" : "\(count) Chrome tabs")
+            }
+        }
+        .font(.system(size: 11, weight: .medium))
+        .monospacedDigit()
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 10)
+        .frame(minHeight: 14, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
 
     private var resultList: some View {
@@ -200,12 +231,19 @@ struct SearchView: View {
                 }
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                if selected {
-                    Image(systemName: "return")
-                        .font(.system(size: 11, weight: .medium))
+                if case .tab(let tab) = result, let count = model.tabsByWindow[tab.windowID] {
+                    Text(count == 1 ? "1 tab" : "\(count) tabs")
+                        .font(.system(size: 11))
+                        .monospacedDigit()
                         .foregroundStyle(.secondary)
-                        .accessibilityHidden(true)
+                        .fixedSize()
+                        .accessibilityLabel(count == 1 ? "1 tab in this Chrome window" : "\(count) tabs in this Chrome window")
                 }
+                Image(systemName: "return")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .opacity(selected ? 1 : 0)
+                    .accessibilityHidden(true)
             }
             .padding(.horizontal, 10)
             .frame(height: 46)
@@ -258,8 +296,8 @@ struct SearchView: View {
                 }
             }
             Spacer(minLength: 0)
-            if !model.results.isEmpty {
-                Text(model.results.count == 1 ? "1 result" : "\(model.results.count) results")
+            if !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text(model.results.count == 1 ? "1 match" : "\(model.results.count) matches")
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
             }

@@ -309,7 +309,7 @@ final class Switcher: NSObject, NSApplicationDelegate {
         shortcut.openSearch()
 
         let state = SearchModel()
-        state.setWindows(model.windows)
+        if load == nil { state.setWindows(model.windows) }
         search = state
         let chrome = runningChrome()
         state.chromeStatus = chrome == nil ? .notRunning : .disabled
