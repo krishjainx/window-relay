@@ -92,12 +92,31 @@ enum ChromeTabs {
             error instanceof TypeError;
     }
 
+    function completeIDs(ids, count) {
+        if (!Array.isArray(ids) || ids.length !== count) return false;
+        const keys = ids.map(id => id == null ? "" : String(id));
+        return keys.every(id => id !== "") && new Set(keys).size === count;
+    }
+
+    function optionalText(read) {
+        try {
+            return String(read() || "");
+        } catch (error) {
+            if (!disappeared(error)) throw error;
+            return "";
+        }
+    }
+
     function readTabs(window) {
         const collection = window.tabs;
+        const tabs = collection();
+        if (tabs.length === 0) return [];
+
+        // Bulk metadata can omit tabs that still appear in Chrome's tab collection.
         try {
             const records = collection.properties();
-            if (Array.isArray(records) && records.every(record =>
-                record && record.id != null && "title" in record && ("url" in record || "URL" in record))) {
+            if (Array.isArray(records) && completeIDs(records.map(record => record && record.id), tabs.length) &&
+                records.every(record => "title" in record && ("url" in record || "URL" in record))) {
                 return records.map(record => ({
                     id: String(record.id), title: String(record.title || ""), url: String(record.url || record.URL || "")
                 }));
@@ -112,7 +131,7 @@ enum ChromeTabs {
             const urls = collection.url();
             const currentIDs = collection.id();
             // A tab can move or close between bulk property reads.
-            if ([ids, titles, urls, currentIDs].every(Array.isArray) &&
+            if (completeIDs(ids, tabs.length) && [titles, urls, currentIDs].every(Array.isArray) &&
                 ids.length === titles.length && ids.length === urls.length &&
                 ids.length === currentIDs.length && ids.every((id, index) => id === currentIDs[index])) {
                 return ids.map((id, index) => ({
@@ -124,9 +143,12 @@ enum ChromeTabs {
         }
 
         const results = [];
-        for (const tab of collection()) {
+        for (const tab of tabs) {
             try {
-                results.push({ id: String(tab.id()), title: String(tab.title() || ""), url: String(tab.url() || "") });
+                const id = String(tab.id());
+                const title = optionalText(() => tab.title());
+                const url = optionalText(() => tab.url());
+                results.push({id, title, url});
             } catch (error) {
                 if (!disappeared(error)) throw error;
             }
@@ -136,13 +158,14 @@ enum ChromeTabs {
 
     function readTabIDs(window) {
         const collection = window.tabs;
+        const tabs = collection();
         try {
             const ids = collection.id();
-            if (Array.isArray(ids)) return ids.map(String);
+            if (completeIDs(ids, tabs.length)) return ids.map(String);
         } catch (error) {
             if (!canRetryRead(error)) throw error;
         }
-        return collection().map(tab => String(tab.id()));
+        return tabs.map(tab => String(tab.id()));
     }
 
     function run(args) {
@@ -155,7 +178,7 @@ enum ChromeTabs {
                 for (const window of windows) {
                     try {
                         const windowID = String(window.id());
-                        const windowTitle = String(window.name() || "");
+                        const windowTitle = optionalText(() => window.name());
                         for (const tab of readTabs(window)) {
                             results.push({id: tab.id, windowID, windowTitle, title: tab.title, url: tab.url});
                         }

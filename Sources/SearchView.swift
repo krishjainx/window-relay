@@ -82,6 +82,12 @@ final class SearchModel {
         updateResults(keepSelection: true)
     }
 
+    func showChromeTabs() {
+        guard let firstTab = tabs.first else { return }
+        if !query.isEmpty { query = "" }
+        selection = .tab(firstTab.id)
+    }
+
     func move(_ step: Int) {
         guard !results.isEmpty else { return }
         guard let index = results.firstIndex(where: { $0.id == selection }) else {
@@ -141,39 +147,41 @@ struct SearchView: View {
     @FocusState private var fieldFocused: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(.secondary)
-                TextField("Search windows and Chrome tabs", text: $model.query)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 17))
-                    .focused($fieldFocused)
-                    .accessibilityLabel("Search windows and Chrome tabs")
-                Button(action: close) {
-                    Text("esc")
-                        .font(.system(size: 11, weight: .medium))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 4)
-                        .background(.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 5))
+        ScrollViewReader { scroll in
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 10) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    TextField("Search windows and Chrome tabs", text: $model.query)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 17))
+                        .focused($fieldFocused)
+                        .accessibilityLabel("Search windows and Chrome tabs")
+                    Button(action: close) {
+                        Text("esc")
+                            .font(.system(size: 11, weight: .medium))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 4)
+                            .background(.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 5))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Close search")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Close search")
-            }
-            .padding(10)
-            .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
-            totals
+                .padding(10)
+                .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
+                totals(scroll: scroll)
 
-            if model.results.isEmpty {
-                Text(model.query.isEmpty ? "No open windows or loaded tabs" : "No matches")
-                    .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                resultList
+                if model.results.isEmpty {
+                    Text(model.query.isEmpty ? "No open windows or loaded tabs" : "No matches")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    resultList(scroll: scroll)
+                }
+                footer
             }
-            footer
         }
         .padding(16)
         .frame(width: size.width, height: size.height)
@@ -181,14 +189,24 @@ struct SearchView: View {
         .onAppear { fieldFocused = true }
     }
 
-    private var totals: some View {
+    private func totals(scroll: ScrollViewProxy) -> some View {
         HStack(spacing: 8) {
             if let count = model.windowCount {
                 Text(count == 1 ? "1 open window" : "\(count) open windows")
             }
             if let count = model.chromeTabCount {
                 if model.windowCount != nil { Text("·").accessibilityHidden(true) }
-                Text(count == 1 ? "1 Chrome tab" : "\(count) Chrome tabs")
+                if count > 0 {
+                    Button(count == 1 ? "1 Chrome tab" : "\(count) Chrome tabs") {
+                        model.showChromeTabs()
+                        if let id = model.selection { scroll.scrollTo(id, anchor: .top) }
+                        fieldFocused = true
+                    }
+                    .buttonStyle(.link)
+                    .help("Clear the search and jump to the Chrome tabs")
+                } else {
+                    Text("0 Chrome tabs")
+                }
             }
         }
         .font(.system(size: 11, weight: .medium))
@@ -196,21 +214,18 @@ struct SearchView: View {
         .foregroundStyle(.secondary)
         .padding(.horizontal, 10)
         .frame(minHeight: 14, alignment: .leading)
-        .accessibilityElement(children: .combine)
     }
 
-    private var resultList: some View {
-        ScrollViewReader { scroll in
-            ScrollView {
-                LazyVStack(spacing: 3) {
-                    ForEach(model.results) { result in
-                        row(result)
-                    }
+    private func resultList(scroll: ScrollViewProxy) -> some View {
+        ScrollView {
+            LazyVStack(spacing: 3) {
+                ForEach(model.results) { result in
+                    row(result)
                 }
             }
-            .onChange(of: model.selection, initial: true) { _, selection in
-                if let selection { scroll.scrollTo(selection) }
-            }
+        }
+        .onChange(of: model.selection, initial: true) { _, selection in
+            if let selection { scroll.scrollTo(selection) }
         }
     }
 
