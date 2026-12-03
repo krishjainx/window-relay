@@ -16,7 +16,7 @@ Click the overlapping rectangles in the menu bar. Choose **Grant Accessibility�
 ## Shortcuts
 
 - Tap **Option–Tab** to switch to the previous window.
-- Hold **Option** and tap **Tab** to open and cycle through the previews. Add **Shift** to go backward, or use the arrow keys.
+- Hold **Option** and tap **Tab** to open and cycle through the previews. Keep **Tab** held to cycle at your keyboard’s key-repeat speed. Release **Tab** to pause. Add **Shift** to go backward, or use the arrow keys.
 - Release **Option**, press **Return**, or click a tile to switch. Press **Esc** to cancel.
 
 Selecting a minimized window restores it. When macOS can’t capture a window, the tile uses its last available thumbnail or the app icon. Thumbnails stay in memory until the app quits. Windows on other Spaces appear when their apps expose them through Accessibility.

@@ -12,13 +12,19 @@ final class Shortcut {
         case outsideClick
     }
 
+    private enum TabHold {
+        case repeating(next: TimeInterval)
+        case stopped
+    }
+
     var onAction: ((Action) -> Void)?
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
     private var hotkeyHandler: EventHandlerRef?
     private var forwardHotkey: EventHotKeyRef?
     private var reverseHotkey: EventHotKeyRef?
-    private var releaseTimer: Timer?
+    private var keyTimer: Timer?
+    private var tabHold: TabHold?
     private var engaged = false
     private var searching = false
     private var commitsOnOptionRelease = false
@@ -39,8 +45,9 @@ final class Shortcut {
                 let owner = Unmanaged<Shortcut>.fromOpaque(context)
                 let key = Int(event.getIntegerValueField(.keyboardEventKeycode))
                 let flags = event.flags
+                let isRepeat = type == .keyDown && event.getIntegerValueField(.keyboardEventAutorepeat) != 0
                 let swallowed = MainActor.assumeIsolated {
-                    owner.takeUnretainedValue().handle(type, key: key, flags: flags)
+                    owner.takeUnretainedValue().handle(type, key: key, flags: flags, isRepeat: isRepeat)
                 }
                 return swallowed ? nil : Unmanaged.passUnretained(event)
             }, userInfo: Unmanaged.passUnretained(self).toOpaque()
@@ -53,6 +60,7 @@ final class Shortcut {
 
     func uninstall() {
         closePicker()
+        endTabHold()
         suppressedKeys.removeAll()
         if let forwardHotkey { UnregisterEventHotKey(forwardHotkey) }
         if let reverseHotkey { UnregisterEventHotKey(reverseHotkey) }
@@ -81,14 +89,15 @@ final class Shortcut {
         engaged = false
         searching = false
         commitsOnOptionRelease = false
-        releaseTimer?.invalidate()
-        releaseTimer = nil
+        if tabHold != nil { tabHold = .stopped }
+        stopKeyTimerIfIdle()
     }
 
     private func registerHotkeys() {
         let target = GetApplicationEventTarget()
-        var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard),
-                                      eventKind: UInt32(kEventHotKeyPressed))
+        let eventTypes = [kEventHotKeyPressed, kEventHotKeyReleased].map {
+            EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32($0))
+        }
         let result = InstallEventHandler(target, { _, event, context in
             guard let event, let context else { return OSStatus(eventNotHandledErr) }
             var hotkey = EventHotKeyID()
@@ -99,9 +108,17 @@ final class Shortcut {
                   hotkey.id == 1 || hotkey.id == 2 else { return OSStatus(eventNotHandledErr) }
             let owner = Unmanaged<Shortcut>.fromOpaque(context)
             let step = hotkey.id == 1 ? 1 : -1
-            MainActor.assumeIsolated { owner.takeUnretainedValue().beginCycle(step) }
+            let pressed = GetEventKind(event) == UInt32(kEventHotKeyPressed)
+            MainActor.assumeIsolated {
+                let shortcut = owner.takeUnretainedValue()
+                if pressed {
+                    shortcut.beginCycle(step)
+                } else if !Shortcut.isTabPressed {
+                    shortcut.endTabHold()
+                }
+            }
             return noErr
-        }, 1, &eventType, Unmanaged.passUnretained(self).toOpaque(), &hotkeyHandler)
+        }, eventTypes.count, eventTypes, Unmanaged.passUnretained(self).toOpaque(), &hotkeyHandler)
         guard result == noErr else { return }
         RegisterEventHotKey(UInt32(kVK_Tab), UInt32(optionKey),
                             EventHotKeyID(signature: 0x57524C59, id: 1), target, 0, &forwardHotkey)
@@ -110,30 +127,60 @@ final class Shortcut {
     }
 
     private func beginCycle(_ step: Int) {
-        if searching {
-            emit(.cycle(step))
-            return
+        guard tabHold == nil else { return }
+        tabHold = .repeating(next: ProcessInfo.processInfo.systemUptime + NSEvent.keyRepeatDelay)
+        if !searching {
+            engaged = true
+            commitsOnOptionRelease = true
         }
-        engaged = true
-        commitsOnOptionRelease = true
         emit(.cycle(step))
-        guard releaseTimer == nil else { return }
-        let timer = Timer(timeInterval: 0.025, repeats: true) { [weak self] _ in
+        guard keyTimer == nil else { return }
+        let timer = Timer(timeInterval: 0.0125, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
-                if !NSEvent.modifierFlags.contains(.option) { self?.releaseOption() }
+                guard let self else { return }
+                self.pollKeys(flags: NSEvent.modifierFlags, tabPressed: self.tabHold != nil && Self.isTabPressed,
+                              now: ProcessInfo.processInfo.systemUptime)
             }
         }
         RunLoop.main.add(timer, forMode: .common)
-        releaseTimer = timer
+        keyTimer = timer
+    }
+
+    private static var isTabPressed: Bool {
+        CGEventSource.keyState(.combinedSessionState, key: CGKeyCode(kVK_Tab))
+    }
+
+    private func pollKeys(flags: NSEvent.ModifierFlags, tabPressed: Bool, now: TimeInterval) {
+        if !tabPressed { endTabHold() }
+        guard flags.contains(.option) else {
+            releaseOption()
+            return
+        }
+        guard flags.intersection([.command, .control]).isEmpty,
+              case .repeating(let next) = tabHold, now >= next else { return }
+        emit(.cycle(flags.contains(.shift) ? -1 : 1))
+        tabHold = .repeating(next: max(next + NSEvent.keyRepeatInterval, now + 0.0125))
+    }
+
+    private func endTabHold() {
+        tabHold = nil
+        stopKeyTimerIfIdle()
+    }
+
+    private func stopKeyTimerIfIdle() {
+        guard tabHold == nil, !commitsOnOptionRelease else { return }
+        keyTimer?.invalidate()
+        keyTimer = nil
     }
 
     private func releaseOption() {
+        if tabHold != nil { tabHold = .stopped }
         guard engaged && commitsOnOptionRelease else { return }
         closePicker()
         emit(.commit)
     }
 
-    private func handle(_ type: CGEventType, key: Int, flags: CGEventFlags) -> Bool {
+    private func handle(_ type: CGEventType, key: Int, flags: CGEventFlags, isRepeat: Bool) -> Bool {
         switch type {
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
             closePicker()
@@ -145,15 +192,20 @@ final class Shortcut {
         case .flagsChanged:
             if !flags.contains(.maskAlternate) { releaseOption() }
         case .keyUp:
+            if key == kVK_Tab { endTabHold() }
             return suppressedKeys.remove(key) != nil
         case .keyDown:
+            if key == kVK_Tab && isRepeat && tabHold != nil {
+                suppressedKeys.insert(key)
+                return true
+            }
             let isOptionTab = key == kVK_Tab && flags.contains(.maskAlternate) &&
                 flags.intersection([.maskCommand, .maskControl]).isEmpty
             if isOptionTab {
                 let reversed = flags.contains(.maskShift)
                 if (reversed ? reverseHotkey : forwardHotkey) != nil { return false }
                 suppressedKeys.insert(key)
-                beginCycle(reversed ? -1 : 1)
+                if !isRepeat { beginCycle(reversed ? -1 : 1) }
                 return true
             }
             guard engaged else {
