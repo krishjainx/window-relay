@@ -54,3 +54,7 @@ Use **↑** or **↓**, then **Return**, or click a result. A Chrome tab result 
 ## How it gets the data
 
 Window Relay uses macOS Accessibility to list and focus windows, and ScreenCaptureKit for previews. It reads the Chrome tab list through macOS Automation each time search opens. Thumbnails and tab search data are held in memory. Chrome’s `chrome://discards/` diagnostic page also lists internal browser pages, so its highest Utility Rank can be higher than the tab total here.
+
+## License
+
+[MIT](LICENSE)
