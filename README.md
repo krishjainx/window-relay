@@ -1,32 +1,56 @@
 # Window Relay
 
-Option–Tab and Command–Tab for switching windows on macOS. Each window gets its own tile, so two windows from the same app appear separately. Windows are ordered by recent use.
+Window Relay is a macOS menu bar app for switching between individual windows and finding open Google Chrome tabs. Two windows from the same app get separate entries.
 
 ## Build and run
 
-Requires macOS 14 or later and Xcode Command Line Tools.
+Requires macOS 14 or later and Xcode Command Line Tools with Swift 6.
 
 ```sh
 ./build.sh
 open "build/Window Relay.app"
 ```
 
-Click the overlapping rectangles in the menu bar. Choose **Grant Accessibility…** to let Window Relay switch windows, then **Enable Window Previews…** to allow screen recording for thumbnails. If the menu offers **Open Input Monitoring Settings…**, enable Window Relay there too. Reopen the app if macOS asks.
+Click the overlapping rectangles in the menu bar to open Window Relay. Quit the running copy before opening a rebuilt app.
 
-## Shortcuts
+| Permission | What it enables |
+| --- | --- |
+| **Accessibility** | Lists windows and brings the selected window forward. Choose **Grant Accessibility…** in the menu. |
+| **Screen & System Audio Recording** | Adds window thumbnails. Choose **Enable Window Previews…** in the menu. |
+| **Automation → Google Chrome** | Lets Window Relay read tab titles and URLs and switch to a selected tab. Open search and choose **Enable Chrome Tabs**. |
+| **Input Monitoring** | Enable this if Window Relay offers **Open Input Monitoring Settings…** because it couldn’t install its shortcut. |
+
+## Switch windows
 
 - Tap **Option–Tab** or **Command–Tab** to switch to the previous window.
-- Hold **Option** or **Command** and tap **Tab** to open and cycle through the previews. Keep **Tab** held to cycle at your keyboard’s key-repeat speed. Release **Tab** to pause. Add **Shift** to go backward, or use the arrow keys.
-- Release the modifier you started with, press **Return**, or click a tile to switch. Press **Esc** to cancel.
+- Hold **Option** or **Command** and tap **Tab** to see and cycle through windows. Keep **Tab** held to cycle at your keyboard’s repeat rate, or add **Shift** to go backward. The arrow keys also move the selection.
+- Release the modifier, press **Return**, or click a window to switch. Press **Esc** to cancel.
 
-To return Command–Tab to the macOS app switcher, turn off **Use Command–Tab** in the Window Relay menu bar menu.
+Windows are ordered by recent use when that history is available. Selecting a minimized window restores it. If a thumbnail is unavailable, Window Relay uses the last thumbnail it captured for that window or the app icon. Windows on other Spaces appear when their apps expose them through Accessibility.
 
-Selecting a minimized window restores it. When macOS can’t capture a window, the tile uses its last available thumbnail or the app icon. Thumbnails stay in memory until the app quits. Windows on other Spaces appear when their apps expose them through Accessibility.
+**Use Command–Tab** is on by default. Turn it off in the menu to return that shortcut to the macOS app switcher.
 
-## Search
+## Find a window or Chrome tab
 
-Press **/** while the picker is open, click **Search** in the picker, or choose **Search Windows and Chrome Tabs…** from the menu bar. Search stays open after you release **Option** or **Command**. Type a window title, app name, Chrome tab title, or URL. Press **↑** or **↓** to choose a result and **Return** to switch.
+Press **/** while the switcher is open, click **Search**, or choose **Search Windows and Chrome Tabs…** from the menu bar. You can release **Option** or **Command** and keep typing.
 
-Use **All**, **Windows**, or **Chrome Tabs** to choose what to search. Changing the filter keeps your query. Each result is labeled **Window** or **Chrome Tab**. Click the Chrome tab total to clear the query and show all Chrome tabs. Each tab result also shows how many tabs share its Chrome window.
+| Filter | What you can search |
+| --- | --- |
+| **All** | Windows and Chrome tabs |
+| **Windows** | Window titles and app names |
+| **Chrome Tabs** | Open tab titles, URLs, and the titles of their containing windows |
 
-The first time you want tabs in the results, open Chrome and click **Enable Chrome Tabs** in search. Allow Window Relay to control Google Chrome when macOS asks. Selecting a tab brings its Chrome window forward and activates that tab. Tab titles and URLs are read when you open search and kept in memory for that search session.
+Changing the filter keeps the query. Each row is labeled **Window** or **Chrome Tab**. A Chrome window and its active tab can have identical titles and appear as two separate results. Searching for a Chrome window title can also match other tabs in that window.
+
+Use **↑** or **↓**, then **Return**, or click a result. A Chrome tab result brings its browser window forward and selects that tab.
+
+### What the counts mean
+
+- **Open windows** is the number of windows Window Relay found, including windows from apps other than Chrome.
+- **Chrome tabs** is the total number of tabs Chrome exposes to Window Relay across its windows. Click the total to clear the query and show all Chrome tabs.
+- **78 tabs** on a Chrome tab result means 78 tabs in that one Chrome window, including the matching tab. Typing a query does not change that count.
+- **Matches** is the number of results for the current query and filter.
+
+## How it gets the data
+
+Window Relay uses macOS Accessibility to list and focus windows, and ScreenCaptureKit for previews. It reads the Chrome tab list through macOS Automation each time search opens. Thumbnails and tab search data are held in memory. Chrome’s `chrome://discards/` diagnostic page also lists internal browser pages, so its highest Utility Rank can be higher than the tab total here.
