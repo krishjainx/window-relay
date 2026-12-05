@@ -27,6 +27,6 @@ Selecting a minimized window restores it. When macOS can’t capture a window, t
 
 Press **/** while the picker is open, click **Search** in the picker, or choose **Search Windows and Chrome Tabs…** from the menu bar. Search stays open after you release **Option** or **Command**. Type a window title, app name, Chrome tab title, or URL. Press **↑** or **↓** to choose a result and **Return** to switch.
 
-Search shows the total number of open windows and Chrome tabs. Click the Chrome tab total to clear the query and jump to the tab list. Each tab result shows how many tabs are in its Chrome window, even when the search matches only one of them.
+Use **All**, **Windows**, or **Chrome Tabs** to choose what to search. Changing the filter keeps your query. Each result is labeled **Window** or **Chrome Tab**. Click the Chrome tab total to clear the query and show all Chrome tabs. Each tab result also shows how many tabs share its Chrome window.
 
 The first time you want tabs in the results, open Chrome and click **Enable Chrome Tabs** in search. Allow Window Relay to control Google Chrome when macOS asks. Selecting a tab brings its Chrome window forward and activates that tab. Tab titles and URLs are read when you open search and kept in memory for that search session.

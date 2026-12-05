@@ -27,29 +27,53 @@ enum SearchResult: Identifiable {
     var detail: String {
         switch self {
         case .window(let window):
-            window.minimized ? "\(window.appName) · Minimized" : window.appName
+            return window.minimized ? "\(window.appName) · Minimized" : window.appName
         case .tab(let tab):
-            ["Chrome tab", tab.website, tab.windowTitle.isEmpty ? nil : tab.windowTitle]
+            let context = [tab.website, tab.windowTitle.isEmpty ? nil : "In \(tab.windowTitle)"]
                 .compactMap { $0 }.joined(separator: " · ")
+            return context.isEmpty ? "Google Chrome" : context
         }
     }
 
     var searchableDetail: String {
         switch self {
         case .window: detail
-        case .tab(let tab): "Google Chrome \(detail) \(tab.url)"
+        case .tab(let tab): "Google Chrome Chrome tab \(tab.windowTitle) \(tab.url)"
+        }
+    }
+
+    var typeLabel: String {
+        switch self {
+        case .window: "Window"
+        case .tab: "Chrome Tab"
+        }
+    }
+
+    var typeIcon: String {
+        switch self {
+        case .window: "macwindow"
+        case .tab: "rectangle.on.rectangle"
         }
     }
 }
 
 @MainActor @Observable
 final class SearchModel {
+    enum Scope: String, CaseIterable {
+        case all = "All"
+        case windows = "Windows"
+        case chromeTabs = "Chrome Tabs"
+    }
+
     enum ChromeStatus: Equatable {
         case notRunning, disabled, loading, ready, permission, unavailable
     }
 
     var query = "" {
         didSet { updateResults(keepSelection: false) }
+    }
+    var scope = Scope.all {
+        didSet { updateResults(keepSelection: true) }
     }
     var chromeStatus: ChromeStatus = .notRunning
     var message: String?
@@ -85,6 +109,7 @@ final class SearchModel {
     func showChromeTabs() {
         guard let firstTab = tabs.first else { return }
         if !query.isEmpty { query = "" }
+        scope = .chromeTabs
         selection = .tab(firstTab.id)
     }
 
@@ -99,8 +124,12 @@ final class SearchModel {
     }
 
     private func updateResults(keepSelection: Bool) {
-        let all = (windows ?? []).map(SearchResult.window) + tabs.map(SearchResult.tab)
-        results = Self.ranked(all, query: query)
+        let entries: [SearchResult] = switch scope {
+        case .all: (windows ?? []).map(SearchResult.window) + tabs.map(SearchResult.tab)
+        case .windows: (windows ?? []).map(SearchResult.window)
+        case .chromeTabs: tabs.map(SearchResult.tab)
+        }
+        results = Self.ranked(entries, query: query)
         if !keepSelection || !results.contains(where: { $0.id == selection }) {
             selection = results.first?.id
         }
@@ -170,10 +199,20 @@ struct SearchView: View {
                 }
                 .padding(10)
                 .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
-                totals(scroll: scroll)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) {
+                        scopePicker
+                        Spacer(minLength: 0)
+                        totals(scroll: scroll).fixedSize(horizontal: true, vertical: false)
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        scopePicker
+                        totals(scroll: scroll)
+                    }
+                }
 
                 if model.results.isEmpty {
-                    Text(model.query.isEmpty ? "No open windows or loaded tabs" : "No matches")
+                    Text(emptyMessage)
                         .font(.system(size: 13))
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -187,6 +226,29 @@ struct SearchView: View {
         .frame(width: size.width, height: size.height)
         .modifier(PickerSurface())
         .onAppear { fieldFocused = true }
+    }
+
+    private var scopePicker: some View {
+        Picker("Search in", selection: $model.scope) {
+            ForEach(SearchModel.Scope.allCases, id: \.self) { scope in
+                Text(scope.rawValue).tag(scope)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .accessibilityLabel("Search in")
+        .frame(width: 232)
+        .onChange(of: model.scope) { _, _ in fieldFocused = true }
+    }
+
+    private var emptyMessage: String {
+        if model.scope == .chromeTabs && model.chromeStatus != .ready { return "No Chrome tabs to show" }
+        let hasQuery = !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        switch model.scope {
+        case .all: return hasQuery ? "No matches" : "No open windows or loaded tabs"
+        case .windows: return hasQuery ? "No matching windows" : "No open windows"
+        case .chromeTabs: return hasQuery ? "No matching Chrome tabs" : "No open Chrome tabs"
+        }
     }
 
     private func totals(scroll: ScrollViewProxy) -> some View {
@@ -254,6 +316,13 @@ struct SearchView: View {
                         .fixedSize()
                         .accessibilityLabel(count == 1 ? "1 tab in this Chrome window" : "\(count) tabs in this Chrome window")
                 }
+                Label(result.typeLabel, systemImage: result.typeIcon)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 4)
+                    .background(.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 5))
+                    .fixedSize()
                 Image(systemName: "return")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.secondary)
@@ -293,6 +362,8 @@ struct SearchView: View {
                 Text(message).foregroundStyle(.secondary)
             } else if model.isOpeningTab {
                 Text("Opening tab…").foregroundStyle(.secondary)
+            } else if model.scope == .windows {
+                Text("↑ ↓ Move    ↵ Switch").foregroundStyle(.secondary)
             } else {
                 switch model.chromeStatus {
                 case .notRunning:
