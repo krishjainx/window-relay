@@ -8,7 +8,9 @@ mkdir -p "$output_dir"
 staging="$(mktemp -d "$output_dir/.build.XXXXXXXX")"
 trap 'rm -rf "$staging"' EXIT
 staged_bundle="$staging/Window Relay.app"
-mkdir -p "$staged_bundle/Contents/MacOS"
+resources="$staged_bundle/Contents/Resources"
+mkdir -p "$staged_bundle/Contents/MacOS" "$resources"
+cp "$project_dir/Assets/AppIcon.icns" "$resources/AppIcon.icns"
 
 architecture="$(uname -m)"
 xcrun --sdk macosx swiftc \
