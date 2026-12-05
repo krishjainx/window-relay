@@ -17,6 +17,39 @@ struct ChromeTab: Decodable, Identifiable, Sendable {
     }
 }
 
+struct ChromeDuplicateGroup: Encodable, Identifiable, Sendable {
+    let keeper: ChromeTab
+    let copies: [ChromeTab]
+
+    var id: String { keeper.id }
+
+    private enum CodingKeys: String, CodingKey {
+        case windowID, url, keeperID, copyIDs
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(keeper.windowID, forKey: .windowID)
+        try container.encode(keeper.url, forKey: .url)
+        try container.encode(keeper.id, forKey: .keeperID)
+        try container.encode(copies.map(\.id), forKey: .copyIDs)
+    }
+
+    static func find(in tabs: [ChromeTab]) -> [Self] {
+        struct Key: Hashable {
+            let windowID: String
+            let url: String
+        }
+        let webTabs = tabs.filter { $0.url.hasPrefix("https://") || $0.url.hasPrefix("http://") }
+        let groups = Dictionary(grouping: webTabs) { Key(windowID: $0.windowID, url: $0.url) }
+        return webTabs.compactMap { tab in
+            let key = Key(windowID: tab.windowID, url: tab.url)
+            guard let group = groups[key], group.count > 1, group.first?.id == tab.id else { return nil }
+            return Self(keeper: tab, copies: Array(group.dropFirst()))
+        }
+    }
+}
+
 enum ChromeError: Error {
     case notRunning
     case notAuthorized
@@ -39,9 +72,18 @@ enum ChromeTabs {
         try JSONDecoder().decode(Reply.self, from: data).check()
     }
 
+    static func closeDuplicates(_ groups: [ChromeDuplicateGroup]) async throws -> [String] {
+        let input = try JSONEncoder().encode(groups)
+        let data = try await run("closeDuplicates", input: input)
+        let reply = try JSONDecoder().decode(Reply.self, from: data)
+        try reply.check()
+        return reply.requestedCloseIDs ?? []
+    }
+
     private struct Reply: Decodable {
         let status: String
         let tabs: [ChromeTab]?
+        let requestedCloseIDs: [String]?
 
         func check() throws {
             switch status {
@@ -56,7 +98,7 @@ enum ChromeTabs {
 
     private static let queue = DispatchQueue(label: "local.windowrelay.chrome", qos: .userInitiated)
 
-    private static func run(_ arguments: String...) async throws -> Data {
+    private static func run(_ arguments: String..., input: Data? = nil) async throws -> Data {
         try Task.checkCancellation()
         return try await withCheckedThrowingContinuation { continuation in
             queue.async {
@@ -67,7 +109,18 @@ enum ChromeTabs {
                     process.arguments = ["-l", "JavaScript", "-e", script] + arguments
                     process.standardOutput = output
                     process.standardError = FileHandle.nullDevice
+                    let inputPipe = input.map { _ in Pipe() }
+                    process.standardInput = inputPipe
                     try process.run()
+                    if let input, let writer = inputPipe?.fileHandleForWriting {
+                        do {
+                            try writer.write(contentsOf: input)
+                            try writer.close()
+                        } catch {
+                            try? writer.close()
+                            throw error
+                        }
+                    }
                     let data = output.fileHandleForReading.readDataToEndOfFile()
                     process.waitUntilExit()
                     guard process.terminationStatus == 0, !data.isEmpty else { throw ChromeError.unavailable }
@@ -80,7 +133,7 @@ enum ChromeTabs {
     }
 
     // Chrome exposes window and tab IDs through its scripting dictionary. The script
-    // reads metadata and selects existing tabs; it never executes code in a web page.
+    // reads metadata and acts on existing tabs without running code in a web page.
     private static let script = #"""
     function disappeared(error) {
         return error.errorNumber === -1728 || error.errorNumber === -1719;
@@ -168,10 +221,38 @@ enum ChromeTabs {
         return tabs.map(tab => String(tab.id()));
     }
 
+    function closeDuplicates(chrome, groups) {
+        const requestedCloseIDs = [];
+        for (const group of groups) {
+            const window = chrome.windows.byId(group.windowID);
+            const keeper = window.tabs.byId(group.keeperID);
+            for (const id of group.copyIDs) {
+                if (id === group.keeperID) continue;
+                const copy = window.tabs.byId(id);
+                try {
+                    // Recheck the reviewed URLs and keep the active tab if it changed.
+                    if (keeper.url() !== group.url) break;
+                    if (copy.url() !== group.url || String(window.activeTab.id()) === id) continue;
+                    chrome.close(copy);
+                    requestedCloseIDs.push(id);
+                } catch (error) {
+                    if (!disappeared(error)) throw error;
+                }
+            }
+        }
+        return JSON.stringify({status: "ok", requestedCloseIDs});
+    }
+
     function run(args) {
         const chrome = Application("com.google.Chrome");
         try {
             if (!chrome.running()) return JSON.stringify({status: "notRunning"});
+            if (args[0] === "closeDuplicates") {
+                ObjC.import("Foundation");
+                const data = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
+                const input = ObjC.unwrap($.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding));
+                return closeDuplicates(chrome, JSON.parse(input));
+            }
             const windows = chrome.windows();
             if (args[0] === "list") {
                 const results = [];

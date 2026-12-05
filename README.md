@@ -17,7 +17,7 @@ Click the overlapping rectangles in the menu bar to open Window Relay. Quit the 
 | --- | --- |
 | **Accessibility** | Lists windows and brings the selected window forward. Choose **Grant Accessibility…** in the menu. |
 | **Screen & System Audio Recording** | Adds window thumbnails. Choose **Enable Window Previews…** in the menu. |
-| **Automation → Google Chrome** | Lets Window Relay read tab titles and URLs and switch to a selected tab. Open search and choose **Enable Chrome Tabs**. |
+| **Automation → Google Chrome** | Lets Window Relay read tab titles and URLs, switch to a tab, and close duplicate copies you select. Open search and choose **Enable Chrome Tabs**. |
 | **Input Monitoring** | Enable this if Window Relay offers **Open Input Monitoring Settings…** because it couldn’t install its shortcut. |
 
 ## Switch windows
@@ -43,6 +43,10 @@ Press **/** while the switcher is open, click **Search**, or choose **Search Win
 Changing the filter keeps the query. Each row is labeled **Window** or **Chrome Tab**. A Chrome window and its active tab can have identical titles and appear as two separate results. Searching for a Chrome window title can also match other tabs in that window.
 
 Use **↑** or **↓**, then **Return**, or click a result. A Chrome tab result brings its browser window forward and selects that tab.
+
+### Close duplicate Chrome tabs
+
+In **All** or **Chrome Tabs**, click **Review Duplicates** when it appears in the search footer. Each group contains tabs with the same exact HTTP or HTTPS address in one Chrome window. Uncheck any groups you want to keep, then click **Close Selected Copies**. Window Relay keeps the first tab in each selected group and skips any currently selected tab. It refreshes the tab count after closing copies.
 
 ### What the counts mean
 

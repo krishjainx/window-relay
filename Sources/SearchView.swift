@@ -78,6 +78,10 @@ final class SearchModel {
     var chromeStatus: ChromeStatus = .notRunning
     var message: String?
     var isOpeningTab = false
+    var isClosingDuplicates = false
+    var isReviewingDuplicates = false
+    var selectedDuplicateIDs: Set<String> = []
+    private(set) var duplicateGroups: [ChromeDuplicateGroup] = []
     private(set) var results: [SearchResult] = []
     private(set) var selection: SearchResult.ID?
     private var windows: [WindowEntry]?
@@ -85,6 +89,10 @@ final class SearchModel {
     private(set) var tabsByWindow: [String: Int] = [:]
 
     var windowCount: Int? { windows?.count }
+    var duplicateCount: Int { duplicateGroups.reduce(0) { $0 + $1.copies.count } }
+    var selectedDuplicates: [ChromeDuplicateGroup] {
+        duplicateGroups.filter { selectedDuplicateIDs.contains($0.id) }
+    }
 
     var chromeTabCount: Int? {
         switch chromeStatus {
@@ -103,7 +111,13 @@ final class SearchModel {
         var seen: Set<String> = []
         self.tabs = tabs.filter { seen.insert($0.id).inserted }
         tabsByWindow = self.tabs.reduce(into: [:]) { $0[$1.windowID, default: 0] += 1 }
+        duplicateGroups = ChromeDuplicateGroup.find(in: self.tabs)
         updateResults(keepSelection: true)
+    }
+
+    func reviewDuplicates() {
+        selectedDuplicateIDs = Set(duplicateGroups.map(\.id))
+        isReviewingDuplicates = true
     }
 
     func showChromeTabs() {
@@ -172,10 +186,24 @@ struct SearchView: View {
     let size: CGSize
     let select: (SearchResult.ID) -> Void
     let chromeAction: () -> Void
+    let closeDuplicates: () -> Void
     let close: () -> Void
     @FocusState private var fieldFocused: Bool
 
     var body: some View {
+        Group {
+            if model.isReviewingDuplicates {
+                duplicateReview
+            } else {
+                searchContent
+            }
+        }
+        .padding(16)
+        .frame(width: size.width, height: size.height)
+        .modifier(PickerSurface())
+    }
+
+    private var searchContent: some View {
         ScrollViewReader { scroll in
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 10) {
@@ -222,10 +250,66 @@ struct SearchView: View {
                 footer
             }
         }
-        .padding(16)
-        .frame(width: size.width, height: size.height)
-        .modifier(PickerSurface())
         .onAppear { fieldFocused = true }
+    }
+
+    private var duplicateReview: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Button("Back") { model.isReviewingDuplicates = false }
+                    .disabled(model.isClosingDuplicates)
+                Spacer()
+                Text("Review Duplicate Tabs").font(.headline)
+                Spacer()
+            }
+            Text("Copies share the exact web address in one Chrome window. Window Relay keeps the first copy and skips any tab that’s currently selected.")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    ForEach(model.duplicateGroups) { group in
+                        Toggle(isOn: Binding(
+                            get: { model.selectedDuplicateIDs.contains(group.id) },
+                            set: { selected in
+                                if selected {
+                                    model.selectedDuplicateIDs.insert(group.id)
+                                } else {
+                                    model.selectedDuplicateIDs.remove(group.id)
+                                }
+                            }
+                        )) {
+                            HStack(alignment: .top) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(group.keeper.displayTitle).font(.system(size: 13, weight: .semibold))
+                                    Text(group.keeper.url)
+                                    if !group.keeper.windowTitle.isEmpty {
+                                        Text("In \(group.keeper.windowTitle)")
+                                    }
+                                }
+                                .lineLimit(1)
+                                Spacer()
+                                Text(group.copies.count == 1 ? "1 extra copy" : "\(group.copies.count) extra copies")
+                                    .foregroundStyle(.secondary)
+                            }
+                            .font(.system(size: 11))
+                        }
+                        .toggleStyle(.checkbox)
+                        .help(group.keeper.url)
+                    }
+                }
+            }
+            .disabled(model.isClosingDuplicates)
+            HStack {
+                if model.isClosingDuplicates {
+                    ProgressView().controlSize(.small)
+                    Text("Closing duplicates…").foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Close Selected Copies", role: .destructive, action: closeDuplicates)
+                    .disabled(model.isClosingDuplicates || model.selectedDuplicateIDs.isEmpty)
+            }
+        }
     }
 
     private var scopePicker: some View {
@@ -382,6 +466,11 @@ struct SearchView: View {
                 }
             }
             Spacer(minLength: 0)
+            if model.scope != .windows, model.chromeStatus == .ready, model.duplicateCount > 0 {
+                Button("Review Duplicates (\(model.duplicateCount))", action: model.reviewDuplicates)
+                    .buttonStyle(.link)
+                    .disabled(model.isOpeningTab)
+            }
             if !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Text(model.results.count == 1 ? "1 match" : "\(model.results.count) matches")
                     .monospacedDigit()

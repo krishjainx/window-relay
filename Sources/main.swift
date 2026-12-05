@@ -346,6 +346,9 @@ final class Switcher: NSObject, NSApplicationDelegate {
                 UserDefaults.standard.set(true, forKey: chromeEnabledKey)
                 loadChromeTabs()
             }
+        }, closeDuplicates: { [weak self] in
+            guard let self, session == token else { return }
+            closeReviewedDuplicates()
         }, close: { [weak self] in
             guard let self, session == token else { return }
             dismiss()
@@ -364,6 +367,11 @@ final class Switcher: NSObject, NSApplicationDelegate {
               !event.modifierFlags.contains(.command),
               !event.modifierFlags.contains(.control),
               (panel.firstResponder as? NSTextView)?.hasMarkedText() != true else { return false }
+        if search.isReviewingDuplicates {
+            guard event.keyCode == kVK_Escape else { return false }
+            if !search.isClosingDuplicates { search.isReviewingDuplicates = false }
+            return true
+        }
         switch Int(event.keyCode) {
         case kVK_UpArrow: search.move(-1)
         case kVK_DownArrow: search.move(1)
@@ -435,6 +443,54 @@ final class Switcher: NSObject, NSApplicationDelegate {
                     case ChromeError.notAuthorized: search.chromeStatus = .permission
                     default: search.message = "Couldn’t switch to that Chrome tab."
                     }
+                }
+            }
+        }
+    }
+
+    private func closeReviewedDuplicates() {
+        guard let search, search.isReviewingDuplicates, chromeJob == nil else { return }
+        let groups = search.selectedDuplicates
+        guard !groups.isEmpty else { return }
+        guard let chromePID, runningChrome()?.processIdentifier == chromePID else {
+            search.isReviewingDuplicates = false
+            loadChromeTabs()
+            return
+        }
+        let plannedCount = groups.reduce(0) { $0 + $1.copies.count }
+        search.message = nil
+        search.isClosingDuplicates = true
+        chromeJob = Task {
+            defer {
+                if self.search === search {
+                    search.isClosingDuplicates = false
+                    search.isReviewingDuplicates = false
+                    chromeJob = nil
+                }
+            }
+            do {
+                let requested = try? await ChromeTabs.closeDuplicates(groups)
+                try Task.checkCancellation()
+                guard runningChrome()?.processIdentifier == chromePID else { throw ChromeError.notRunning }
+                let tabs = try await ChromeTabs.list()
+                guard self.search === search else { return }
+                search.setTabs(tabs)
+                guard let requested else {
+                    search.message = "Chrome interrupted cleanup. The tab list has been refreshed."
+                    return
+                }
+                let openIDs = Set(tabs.map(\.id))
+                let count = requested.count - openIDs.intersection(requested).count
+                let closed = count == 1 ? "Closed 1 tab" : "Closed \(count) tabs"
+                let skipped = plannedCount - count
+                search.message = skipped == 0 ? closed : "\(closed) · \(skipped) skipped"
+            } catch {
+                guard self.search === search else { return }
+                search.setTabs([])
+                switch error {
+                case ChromeError.notAuthorized: search.chromeStatus = .permission
+                case ChromeError.notRunning: search.chromeStatus = .notRunning
+                default: search.chromeStatus = .unavailable
                 }
             }
         }
