@@ -30,6 +30,8 @@ Windows are ordered by recent use when that history is available. Selecting a mi
 
 **Use Command–Tab** is on by default. Turn it off in the menu to return that shortcut to the macOS app switcher.
 
+Press **Option–W** to toggle the native Mission Control overview. Turn off **Use Option–W for Mission Control** in the menu to use that key combination in other apps.
+
 ## Find a window or Chrome tab
 
 Press **/** while the switcher is open, click **Search**, or choose **Search Windows and Chrome Tabs…** from the menu bar. You can release **Option** or **Command** and keep typing.

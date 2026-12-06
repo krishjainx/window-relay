@@ -29,12 +29,14 @@ final class Switcher: NSObject, NSApplicationDelegate {
     private var chromePID: pid_t?
     private let chromeEnabledKey = "searchChromeTabs"
     private let commandTabKey = "useCommandTab"
+    private let missionControlKey = "useOptionWMissionControl"
 
     private struct PermissionStatus: Equatable {
         let accessibility: Bool
         let capture: Bool
         let shortcut: Bool
         let commandTab: Bool
+        let missionControl: Bool
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -45,6 +47,7 @@ final class Switcher: NSObject, NSApplicationDelegate {
         statusItem.button?.toolTip = name
 
         shortcut.prefersCommandTab = UserDefaults.standard.object(forKey: commandTabKey) as? Bool ?? true
+        shortcut.prefersMissionControl = UserDefaults.standard.object(forKey: missionControlKey) as? Bool ?? true
         shortcut.onAction = { [weak self] action in self?.handle(action) }
         refreshPermissions()
         let polling = Timer(timeInterval: 0.4, repeats: true) { [weak self] _ in
@@ -79,7 +82,8 @@ final class Switcher: NSObject, NSApplicationDelegate {
             dismiss()
         }
         let status = PermissionStatus(accessibility: trusted, capture: CGPreflightScreenCaptureAccess(),
-                                      shortcut: shortcut.isInstalled, commandTab: shortcut.handlesCommandTab)
+                                      shortcut: shortcut.isInstalled, commandTab: shortcut.handlesCommandTab,
+                                      missionControl: shortcut.prefersMissionControl)
         guard status != lastPermissionStatus else { return }
         if !status.capture {
             previews.clear()
@@ -99,6 +103,9 @@ final class Switcher: NSObject, NSApplicationDelegate {
         let commandTab = addItem("Use Command–Tab", action: #selector(toggleCommandTab),
                                  enabled: status.accessibility, to: menu)
         commandTab.state = status.commandTab ? .on : .off
+        let missionControl = addItem("Use Option–W for Mission Control", action: #selector(toggleMissionControlShortcut),
+                                     to: menu)
+        missionControl.state = status.missionControl ? .on : .off
         menu.addItem(.separator())
         if !status.accessibility {
             addItem("Grant Accessibility…", action: #selector(requestAccessibility), to: menu)
@@ -129,6 +136,24 @@ final class Switcher: NSObject, NSApplicationDelegate {
         UserDefaults.standard.set(enabled, forKey: commandTabKey)
         refreshPermissions()
         if enabled && !shortcut.handlesCommandTab { NSSound.beep() }
+    }
+
+    @objc private func toggleMissionControlShortcut() {
+        shortcut.prefersMissionControl.toggle()
+        UserDefaults.standard.set(shortcut.prefersMissionControl, forKey: missionControlKey)
+        refreshPermissions()
+    }
+
+    private func showMissionControl() {
+        dismiss()
+        let workspace = NSWorkspace.shared
+        guard let url = workspace.urlForApplication(withBundleIdentifier: "com.apple.exposelauncher") else {
+            NSSound.beep()
+            return
+        }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = true
+        workspace.openApplication(at: url, configuration: configuration)
     }
 
     @objc private func requestAccessibility() {
@@ -175,6 +200,7 @@ final class Switcher: NSObject, NSApplicationDelegate {
             case .move(_, let vertical): search.move(vertical)
             case .cancel: dismiss()
             case .outsideClick: dismissOnOutsideClick()
+            case .missionControl: showMissionControl()
             case .commit, .search: break
             }
             return
@@ -207,6 +233,8 @@ final class Switcher: NSObject, NSApplicationDelegate {
             openSearch()
         case .outsideClick:
             dismissOnOutsideClick()
+        case .missionControl:
+            showMissionControl()
         }
     }
 

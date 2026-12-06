@@ -10,6 +10,7 @@ final class Shortcut {
         case cancel
         case search
         case outsideClick
+        case missionControl
     }
 
     enum Modifier: UInt32 {
@@ -30,6 +31,7 @@ final class Shortcut {
     }
 
     var onAction: ((Action) -> Void)?
+    var prefersMissionControl = true
     var prefersCommandTab = true {
         didSet {
             attemptedCommandTab = false
@@ -256,6 +258,13 @@ final class Shortcut {
             if key == kVK_Tab { endTabHold() }
             return suppressedKeys.remove(key) != nil
         case .keyDown:
+            if key == kVK_ANSI_W {
+                if suppressedKeys.contains(key) { return true }
+                let modifiers = flags.intersection([.maskAlternate, .maskCommand, .maskControl, .maskShift, .maskSecondaryFn])
+                if prefersMissionControl, !isRepeat, modifiers == .maskAlternate {
+                    return suppress(key, action: .missionControl)
+                }
+            }
             if key == kVK_Tab && isRepeat && tabHold != nil {
                 suppressedKeys.insert(key)
                 return true
